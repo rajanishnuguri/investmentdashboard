@@ -1,28 +1,60 @@
 // gdrive.js
-// Read: direct public download URL (no auth needed for public files)
-// Write: Google Apps Script web app URL (deployed as "anyone can access")
+// Reads and writes the cache through a Google Apps Script web app that runs as
+// the file's owner, so the Drive file itself can stay private ("Restricted").
+// Every request carries a shared secret in the POST body, never in the URL.
 //
-// Set these env vars:
-//   GDRIVE_FILE_ID      — file ID from your Drive share link
-//   GDRIVE_WRITE_URL    — your deployed Apps Script web app URL
+// Set these env vars (see apps-script/Code.gs for setup):
+//   GDRIVE_SCRIPT_URL — deployed Apps Script web app URL (ends in /exec)
+//   GDRIVE_SECRET     — same long random value as the script's SECRET property
+//
+// Until both are set, the old public-link read and GDRIVE_WRITE_URL save are
+// used so nothing breaks. Delete the LEGACY parts once the file is Restricted.
 
-const FILE_ID   = process.env.GDRIVE_FILE_ID    || "1DlNUOrRTMMLxk6XJ90okYY7-FOEK6UQf";
-const WRITE_URL = process.env.GDRIVE_WRITE_URL  || "";
+const SCRIPT_URL = process.env.GDRIVE_SCRIPT_URL || "";
+const SECRET     = process.env.GDRIVE_SECRET     || "";
 
-// Download the JSON cache from Google Drive (public file, no auth).
+const LEGACY_FILE_ID   = process.env.GDRIVE_FILE_ID   || "1DlNUOrRTMMLxk6XJ90okYY7-FOEK6UQf";
+const LEGACY_WRITE_URL = process.env.GDRIVE_WRITE_URL || "";
+
+const configured = () => Boolean(SCRIPT_URL && SECRET);
+
+async function legacyLoad() {
+  console.warn("[gdrive] Private sync not configured — reading the old public link");
+  const r = await fetch(`https://drive.google.com/uc?export=download&id=${LEGACY_FILE_ID}`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  if (text.trimStart().startsWith("<")) throw new Error("Got HTML instead of JSON");
+  return JSON.parse(text);
+}
+
+async function legacySave(data) {
+  const r = await fetch(LEGACY_WRITE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+}
+
+async function call(action, data) {
+  const r = await fetch(SCRIPT_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ secret: SECRET, action, data }),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const text = await r.text();
+  if (text.trimStart().startsWith("<")) throw new Error("Got a web page instead of JSON; check the Apps Script deployment access");
+  const out = JSON.parse(text);
+  // Apps Script always answers HTTP 200, so failures arrive in the body.
+  if (!out.ok) throw new Error(out.error || "Apps Script refused the request");
+  return out;
+}
+
 export async function loadFromDrive() {
   try {
-    const url = `https://drive.google.com/uc?export=download&id=${FILE_ID}`;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const text = await r.text();
-    // Google sometimes returns an HTML virus-scan warning for large files;
-    // detect it and bail gracefully.
-    if (text.trimStart().startsWith("<")) {
-      console.warn("[gdrive] Got HTML instead of JSON — file may need a direct download confirmation");
-      return null;
-    }
-    const data = JSON.parse(text);
+    const data = configured() ? (await call("load")).data : await legacyLoad();
+    if (!data || typeof data !== "object") throw new Error("Drive returned no cache data");
     console.log("[gdrive] Cache loaded from Drive ✓");
     return data;
   } catch (e) {
@@ -31,16 +63,11 @@ export async function loadFromDrive() {
   }
 }
 
-// Push the cache JSON to Drive via a Google Apps Script web app.
 export async function saveToDrive(data) {
-  if (!WRITE_URL) return; // write URL not configured — skip silently
+  if (!configured() && !LEGACY_WRITE_URL) return; // no write path — skip silently
   try {
-    const r = await fetch(WRITE_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (configured()) await call("save", data);
+    else await legacySave(data);
     console.log("[gdrive] Cache saved to Drive ✓");
   } catch (e) {
     console.error("[gdrive] Save failed:", e.message);
