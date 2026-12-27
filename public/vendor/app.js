@@ -97,6 +97,15 @@ function classifyHolding(h) {
   };
 }
 
+// FCNR deposits are set aside to fund a business, not retirement, so they are
+// shown on their own and left out of every total. Keep in step with server.js.
+const isBusinessFund = h => h.assetType === "FD" && /\bFCNR\b/i.test(h.symbol || "");
+
+// Snapshots from this date until the exFcnr flag counted FCNR deposits, so they
+// can't be compared with the rest and are hidden from the trend chart.
+const FCNR_FIRST_COUNTED = "2026-08-30";
+const comparableHistory = list => (list || []).filter(x => x.exFcnr || x.date < FCNR_FIRST_COUNTED);
+
 // Collapse several holdings of the same kind (e.g. one EPF account per
 // employer) into a single summed row.
 function mergeHoldings(list, symbol) {
@@ -1539,6 +1548,58 @@ function Overview({
       fontSize: 12.5
     }
   }, "One snapshot is saved automatically each day you open this dashboard — come back tomorrow to start seeing a trend.")));
+}
+
+/* ─── Business funds (FCNR deposits) — tracked, but outside every total ─── */
+function BusinessFundsPanel({
+  holdings
+}) {
+  if (!holdings.length) return null;
+  const total = holdings.reduce((s, h) => s + (h.current || 0), 0);
+  return /*#__PURE__*/React.createElement(Panel, {
+    className: "p-5"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between gap-3"
+  }, /*#__PURE__*/React.createElement(Eyebrow, null, "Business funds"), /*#__PURE__*/React.createElement("div", {
+    className: "font-mono",
+    style: {
+      color: C.text,
+      fontSize: 15,
+      fontWeight: 700
+    }
+  }, cr(total))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: C.muted,
+      fontSize: 11.5,
+      marginTop: 4
+    }
+  }, "FCNR deposits set aside for the business. Not counted in net worth, retirement or allocation."), /*#__PURE__*/React.createElement("div", {
+    className: "mt-3 space-y-2"
+  }, holdings.map((h, i) => /*#__PURE__*/React.createElement("div", {
+    key: h.id || i,
+    className: "flex items-start justify-between gap-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "min-w-0"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "truncate",
+    style: {
+      color: C.text,
+      fontSize: 12.5,
+      fontWeight: 600
+    }
+  }, h.symbol), h.note && /*#__PURE__*/React.createElement("div", {
+    className: "truncate",
+    style: {
+      color: C.muted,
+      fontSize: 11
+    }
+  }, h.note)), /*#__PURE__*/React.createElement("div", {
+    className: "font-mono flex-shrink-0",
+    style: {
+      color: C.text,
+      fontSize: 12.5
+    }
+  }, h.current ? cr(h.current) : "—")))));
 }
 
 /* ─── Holdings ─── */
@@ -3408,7 +3469,9 @@ function FamilyDashboard({
   const [tab, setTab] = useState("overview");
   const perUser = useMemo(() => {
     return USERS.map(([uid, name]) => {
-      const holdings = Object.values(usersState[uid]?.brokers || {}).flatMap(b => b?.holdings || []);
+      const all = Object.values(usersState[uid]?.brokers || {}).flatMap(b => b?.holdings || []);
+      const holdings = all.filter(h => !isBusinessFund(h));
+      const businessFunds = all.filter(isBusinessFund);
       const total = holdings.reduce((s, h) => ({
         invested: s.invested + (h.invested || 0),
         current: s.current + (h.current || 0),
@@ -3423,6 +3486,7 @@ function FamilyDashboard({
         uid,
         name,
         holdings,
+        businessFunds,
         total,
         liabilitiesTotal,
         netWorth: total.current - liabilitiesTotal
@@ -3430,6 +3494,7 @@ function FamilyDashboard({
     });
   }, [usersState]);
   const allHoldings = useMemo(() => perUser.flatMap(u => u.holdings), [perUser]);
+  const businessFunds = useMemo(() => perUser.flatMap(u => u.businessFunds), [perUser]);
   const familyTotal = useMemo(() => perUser.reduce((s, u) => ({
     invested: s.invested + u.total.invested,
     current: s.current + u.total.current,
@@ -3560,6 +3625,8 @@ function FamilyDashboard({
   }), tab === "holdings" && /*#__PURE__*/React.createElement(Holdings, {
     allHoldings: allHoldings,
     refreshedAt: null
+  }), (tab === "overview" || tab === "holdings") && /*#__PURE__*/React.createElement(BusinessFundsPanel, {
+    holdings: businessFunds
   }), tab === "allocation" && /*#__PURE__*/React.createElement(Allocation, {
     allHoldings: allHoldings
   }));
@@ -3582,7 +3649,7 @@ function UserDashboard({
   const liabilitiesTotal = userData?.liabilitiesTotal || 0;
   const targetAllocation = userData?.targetAllocation;
   const goals = userData?.goals || [];
-  const history = userData?.history || [];
+  const history = useMemo(() => comparableHistory(userData?.history), [userData]);
   const [tab, setTab] = useState("overview");
   const [a, setA] = useState({
     currentAge: 30,
@@ -3594,7 +3661,9 @@ function UserDashboard({
     annualExpensesToday: 600000,
     swr: 3.5
   });
-  const allHoldings = useMemo(() => Object.values(brokers || {}).flatMap(b => b?.holdings || []), [brokers]);
+  const everyHolding = useMemo(() => Object.values(brokers || {}).flatMap(b => b?.holdings || []), [brokers]);
+  const allHoldings = useMemo(() => everyHolding.filter(h => !isBusinessFund(h)), [everyHolding]);
+  const businessFunds = useMemo(() => everyHolding.filter(isBusinessFund), [everyHolding]);
   const total = useMemo(() => {
     let invested = 0,
       current = 0,
@@ -3687,6 +3756,8 @@ function UserDashboard({
   }), tab === "holdings" && /*#__PURE__*/React.createElement(Holdings, {
     allHoldings: allHoldings,
     refreshedAt: refreshedAt
+  }), (tab === "overview" || tab === "holdings") && /*#__PURE__*/React.createElement(BusinessFundsPanel, {
+    holdings: businessFunds
   }), tab === "allocation" && /*#__PURE__*/React.createElement(Allocation, {
     allHoldings: allHoldings
   }), tab === "health" && /*#__PURE__*/React.createElement(Health, {
@@ -3869,7 +3940,7 @@ function App() {
       liabilities = 0;
     for (const u of Object.values(users)) {
       for (const b of Object.values(u.brokers || {})) {
-        for (const h of b.holdings || []) current += h.current || 0;
+        for (const h of b.holdings || []) if (!isBusinessFund(h)) current += h.current || 0;
       }
       liabilities += u.liabilitiesTotal || 0;
     }

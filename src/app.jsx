@@ -45,6 +45,15 @@ function classifyHolding(h) {
   return ASSET_GROUPS.find(g => g.match(h)) || { key:"other", label:"Other", color:"#8492A8" };
 }
 
+// FCNR deposits are set aside to fund a business, not retirement, so they are
+// shown on their own and left out of every total. Keep in step with server.js.
+const isBusinessFund = h => h.assetType==="FD" && /\bFCNR\b/i.test(h.symbol||"");
+
+// Snapshots from this date until the exFcnr flag counted FCNR deposits, so they
+// can't be compared with the rest and are hidden from the trend chart.
+const FCNR_FIRST_COUNTED = "2026-08-30";
+const comparableHistory = list => (list||[]).filter(x=>x.exFcnr || x.date < FCNR_FIRST_COUNTED);
+
 // Collapse several holdings of the same kind (e.g. one EPF account per
 // employer) into a single summed row.
 function mergeHoldings(list, symbol){
@@ -655,6 +664,32 @@ function Overview({total, allHoldings, a, proj, go, netWorth, liabilitiesTotal, 
         )}
       </Panel>
     </div>
+  );
+}
+
+/* ─── Business funds (FCNR deposits) — tracked, but outside every total ─── */
+function BusinessFundsPanel({holdings}){
+  if(!holdings.length) return null;
+  const total = holdings.reduce((s,h)=>s+(h.current||0),0);
+  return (
+    <Panel className="p-5">
+      <div className="flex items-center justify-between gap-3">
+        <Eyebrow>Business funds</Eyebrow>
+        <div className="font-mono" style={{color:C.text,fontSize:15,fontWeight:700}}>{cr(total)}</div>
+      </div>
+      <div style={{color:C.muted,fontSize:11.5,marginTop:4}}>FCNR deposits set aside for the business. Not counted in net worth, retirement or allocation.</div>
+      <div className="mt-3 space-y-2">
+        {holdings.map((h,i)=>(
+          <div key={h.id||i} className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="truncate" style={{color:C.text,fontSize:12.5,fontWeight:600}}>{h.symbol}</div>
+              {h.note && <div className="truncate" style={{color:C.muted,fontSize:11}}>{h.note}</div>}
+            </div>
+            <div className="font-mono flex-shrink-0" style={{color:C.text,fontSize:12.5}}>{h.current?cr(h.current):"—"}</div>
+          </div>
+        ))}
+      </div>
+    </Panel>
   );
 }
 
@@ -1587,18 +1622,21 @@ function FamilyDashboard({usersState, familyGoals, onRefresh}){
 
   const perUser = useMemo(()=>{
     return USERS.map(([uid, name])=>{
-      const holdings = Object.values(usersState[uid]?.brokers||{}).flatMap(b=>b?.holdings||[]);
+      const all = Object.values(usersState[uid]?.brokers||{}).flatMap(b=>b?.holdings||[]);
+      const holdings = all.filter(h=>!isBusinessFund(h));
+      const businessFunds = all.filter(isBusinessFund);
       const total = holdings.reduce((s,h)=>({
         invested: s.invested+(h.invested||0),
         current: s.current+(h.current||0),
         pnl: s.pnl+(h.absoluteReturn||h.pnl||0),
       }),{invested:0,current:0,pnl:0});
       const liabilitiesTotal = usersState[uid]?.liabilitiesTotal||0;
-      return { uid, name, holdings, total, liabilitiesTotal, netWorth: total.current-liabilitiesTotal };
+      return { uid, name, holdings, businessFunds, total, liabilitiesTotal, netWorth: total.current-liabilitiesTotal };
     });
   },[usersState]);
 
   const allHoldings = useMemo(()=> perUser.flatMap(u=>u.holdings),[perUser]);
+  const businessFunds = useMemo(()=> perUser.flatMap(u=>u.businessFunds),[perUser]);
   const familyTotal = useMemo(()=> perUser.reduce((s,u)=>({
     invested: s.invested+u.total.invested,
     current: s.current+u.total.current,
@@ -1657,6 +1695,7 @@ function FamilyDashboard({usersState, familyGoals, onRefresh}){
       ))}
       {tab==="overview" && <Overview total={familyTotal} netWorth={familyTotal.netWorth} liabilitiesTotal={familyTotal.liabilitiesTotal} allHoldings={allHoldings} a={{currentAge:0}} proj={{rows:[],fiYear:null,todayFI:0}} go={null}/>}
       {tab==="holdings" && <Holdings allHoldings={allHoldings} refreshedAt={null}/>}
+      {(tab==="overview"||tab==="holdings") && <BusinessFundsPanel holdings={businessFunds}/>}
       {tab==="allocation" && <Allocation allHoldings={allHoldings}/>}
     </div>
   );
@@ -1673,12 +1712,14 @@ function UserDashboard({uid, uLabel, userData, trackedGoals, onConnect, onLoad, 
   const liabilitiesTotal = userData?.liabilitiesTotal || 0;
   const targetAllocation = userData?.targetAllocation;
   const goals = userData?.goals || [];
-  const history = userData?.history || [];
+  const history = useMemo(()=>comparableHistory(userData?.history),[userData]);
   const [tab, setTab] = useState("overview");
   const [a, setA] = useState({currentAge:30,currentCorpus:0,monthlyInvestment:50000,annualStepUp:5,
     expectedReturn:11,inflation:6,annualExpensesToday:600000,swr:3.5});
 
-  const allHoldings = useMemo(()=> Object.values(brokers||{}).flatMap(b=>b?.holdings||[]),[brokers]);
+  const everyHolding = useMemo(()=> Object.values(brokers||{}).flatMap(b=>b?.holdings||[]),[brokers]);
+  const allHoldings = useMemo(()=> everyHolding.filter(h=>!isBusinessFund(h)),[everyHolding]);
+  const businessFunds = useMemo(()=> everyHolding.filter(isBusinessFund),[everyHolding]);
   const total = useMemo(()=>{
     let invested=0,current=0,pnl=0,dividends=0;
     for(const h of allHoldings){
@@ -1726,6 +1767,7 @@ function UserDashboard({uid, uLabel, userData, trackedGoals, onConnect, onLoad, 
 
       {tab==="overview"    && <Overview total={total} netWorth={netWorth} liabilitiesTotal={liabilitiesTotal} allHoldings={allHoldings} a={a} proj={proj} go={setTab} history={history}/>}
       {tab==="holdings"    && <Holdings allHoldings={allHoldings} refreshedAt={refreshedAt}/>}
+      {(tab==="overview"||tab==="holdings") && <BusinessFundsPanel holdings={businessFunds}/>}
       {tab==="allocation"  && <Allocation allHoldings={allHoldings}/>}
       {tab==="health"      && <Health allHoldings={allHoldings} total={total} netWorth={netWorth} liabilitiesTotal={liabilitiesTotal}
         annualExpensesToday={a.annualExpensesToday} proj={proj} targetAllocation={targetAllocation} user={uid} onRefresh={onRefresh}/>}
@@ -1827,7 +1869,7 @@ function App(){
     let current=0, liabilities=0;
     for(const u of Object.values(users)){
       for(const b of Object.values(u.brokers||{})){
-        for(const h of (b.holdings||[])) current+=h.current||0;
+        for(const h of (b.holdings||[])) if(!isBusinessFund(h)) current+=h.current||0;
       }
       liabilities += u.liabilitiesTotal||0;
     }

@@ -174,11 +174,19 @@ function upsertHistorySnapshot(user, current, invested) {
   const today = new Date().toISOString().slice(0, 10);
   const list = cache.history[user];
   const last = list[list.length - 1];
-  if (last && last.date === today) return; // already snapshotted today
-  list.push({ date: today, current, invested });
+  // exFcnr marks snapshots that leave FCNR deposits out of the totals.
+  if (last && last.date === today) {
+    if (last.exFcnr) return; // already snapshotted today
+    list.pop();
+  }
+  list.push({ date: today, current, invested, exFcnr: true });
   fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2));
   saveToDrive(cache).catch(() => {});
 }
+
+// FCNR deposits are set aside to fund a business, not retirement: shown on their
+// own in the UI and left out of every total. Keep in step with src/app.jsx.
+const isBusinessFund = (h) => h.assetType === "FD" && /\bFCNR\b/i.test(h.symbol || "");
 
 // Build the note line for a manual entry — FDs show bank/rate/maturity even
 // if the user didn't type a custom note; ESOPs just show whatever note they typed.
@@ -294,8 +302,9 @@ app.get("/api/status", wrap(async (_req, res) => {
       const [eurInr, usdInr] = await Promise.all([fetchEurInr(), fetchUsdInr()]);
       const rates = { EUR: eurInr, USD: usdInr };
       const manualHoldings = entries.map((e) => toManualHolding(e, rates));
-      assetsTotal += manualHoldings.reduce((sum, h) => sum + (h.current || 0), 0);
-      investedTotal += manualHoldings.reduce((sum, h) => sum + (h.invested || 0), 0);
+      const counted = manualHoldings.filter((h) => !isBusinessFund(h));
+      assetsTotal += counted.reduce((sum, h) => sum + (h.current || 0), 0);
+      investedTotal += counted.reduce((sum, h) => sum + (h.invested || 0), 0);
       out[user].brokers.manual = {
         label: "Manual assets",
         manual: true,
